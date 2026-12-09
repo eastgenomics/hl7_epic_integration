@@ -1,10 +1,10 @@
 import argparse
 import json
 import logging
+import re
 import select
 import socket
 import sys
-import re
 import time
 
 # port for local communication with the send_message.py script
@@ -82,7 +82,7 @@ def send_message_to_epic(
                 success = True
                 break
 
-            except BrokenPipeError:
+            except ConnectionError:
                 attempt += 1
                 logger.exception(
                     (
@@ -91,11 +91,22 @@ def send_message_to_epic(
                         f"minutes: {attempt}/5)"
                     )
                 )
-                time.sleep(300)
-                new_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                epic_socket["socket"] = connect_to_socket(
-                    new_socket, host, port
-                )
+                epic_socket["socket"].close()
+                time.sleep(60)
+                try:
+                    new_socket = socket.socket(
+                        socket.AF_INET, socket.SOCK_STREAM
+                    )
+                    epic_socket["socket"] = connect_to_socket(
+                        new_socket, host, port
+                    )
+                except OSError:
+                    # reconnection failed: count it as an attempt and retry
+                    # rather than crashing the whole process
+                    logger.exception(
+                        f"Reconnection attempt {attempt}/5 to {host}:{port} "
+                        "failed"
+                    )
 
             except Exception as e:
                 logger.exception(f"Error when trying to send the message: {e}")
