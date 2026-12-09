@@ -1,10 +1,9 @@
 import datetime
 import logging
-from pathlib import PosixPath
 import time
+from pathlib import PosixPath
 
 import schedule
-
 
 logger = logging.getLogger(__name__)
 
@@ -63,7 +62,11 @@ def parse_hl7_file(filepath: PosixPath) -> list:
 
     with open(filepath) as f:
         message = f.read()
-        return message.split("\n")
+        return [
+            segment.rstrip("\r")
+            for segment in message.split("\n")
+            if segment.strip()
+        ]
 
 
 def grab_relevant_segments(message: list) -> list:
