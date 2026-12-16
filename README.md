@@ -75,7 +75,11 @@ docker save epic-cloud-connection:1.0.0 | gzip > epic-cloud-connection_1.0.0.tar
 # on the server, with deploy/ and the image copied over
 docker load < epic-cloud-connection_1.0.0.tar.gz
 printf 'APP_UID=%s\nAPP_GID=%s\n' "$(id -u)" "$(id -g)" > .env
-mkdir -p data
+mkdir -p data/logs
+mkdir -p data/outbox
+mkdir -p data/failed_messages
+mkdir -p data/sent_messages
+mkdir -p data/received_messages
 docker compose up -d
 ```
 
