@@ -1,5 +1,6 @@
 import datetime
-from pathlib import PosixPath
+import os
+from pathlib import Path, PosixPath
 
 
 def parse_hl7_file(filepath: PosixPath) -> list:
@@ -61,3 +62,35 @@ def generate_timestamp() -> str:
     """
 
     return datetime.datetime.today().strftime("%Y%m%d%H%M%S")
+
+
+def check_writable_directories(*directories: Path):
+    """Create the directories if needed and check that the service can write
+    to them, so that a permission problem stops the service when it starts
+    rather than when the first message arrives
+
+    Parameters
+    ----------
+    *directories : Path
+        Directories the service writes to
+
+    Raises
+    ------
+    PermissionError
+        If a directory can't be created or written to
+    """
+
+    for directory in directories:
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+        except PermissionError as e:
+            raise PermissionError(
+                f"Can't create {directory} as user {os.getuid()}: check the "
+                "owner and permissions of its parent directory"
+            ) from e
+
+        if not os.access(directory, os.W_OK | os.X_OK):
+            raise PermissionError(
+                f"{directory} isn't writable by user {os.getuid()}: check the "
+                "owner and permissions of the directory"
+            )

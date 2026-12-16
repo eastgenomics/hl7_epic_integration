@@ -1,4 +1,5 @@
 import asyncio
+import logging
 
 import pytest
 from fastapi.testclient import TestClient
@@ -211,3 +212,128 @@ def test_missing_epic_config_fails_at_startup(monkeypatch):
     with pytest.raises(ValueError, match="epic_host"):
         with TestClient(hl7_sending.app):
             pass
+
+
+@pytest.fixture(autouse=True)
+def reset_unreadable_messages():
+    hl7_sending.unreadable_messages.clear()
+
+
+def test_unreadable_message_is_skipped_not_blocking(dirs, monkeypatch, caplog):
+    # oldest first: the unreadable message would block the others
+    unreadable = sending.queue_message(make_message("C1"), dirs["outbox"], "a_unreadable")
+    sending.queue_message(make_message("C2"), dirs["outbox"], "b_readable")
+    unreadable.chmod(0o000)
+
+    epic = FakeEpic()
+    try:
+        asyncio.run(
+            run_sender_until(
+                epic, monkeypatch, lambda: names(dirs["sent"]) == ["b_readable.hl7"]
+            )
+        )
+    finally:
+        unreadable.chmod(0o644)
+
+    assert [sending.get_control_id(m) for m in epic.received] == ["C2"]
+    assert names(dirs["outbox"]) == ["a_unreadable.hl7"]
+    # reported as unreadable, not as a connection problem
+    assert "Can't read" in caplog.text
+    assert "Couldn't send message" not in caplog.text
+
+
+def test_unreadable_message_logged_once_then_sent_when_readable(dirs, monkeypatch, caplog):
+    caplog.set_level(logging.INFO)
+    unreadable = sending.queue_message(make_message("C1"), dirs["outbox"], "msg")
+    unreadable.chmod(0o000)
+
+    async def run():
+        port = await epic.start()
+        monkeypatch.setattr(hl7_sending, "EPIC_HOST", "127.0.0.1")
+        monkeypatch.setattr(hl7_sending, "EPIC_PORT", port)
+        task = asyncio.create_task(hl7_sending.run_sender())
+
+        # several checks of the outbox while the message can't be read
+        await asyncio.sleep(0.3)
+        unreadable.chmod(0o644)
+
+        for _ in range(100):
+            if names(dirs["sent"]) == ["msg.hl7"]:
+                break
+            await asyncio.sleep(0.02)
+
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        epic.server.close()
+
+    epic = FakeEpic()
+    try:
+        asyncio.run(run())
+    finally:
+        if unreadable.exists():
+            unreadable.chmod(0o644)
+
+    assert names(dirs["sent"]) == ["msg.hl7"]
+    assert caplog.text.count("Can't read") == 1
+    assert "can now be read" in caplog.text
+
+
+def test_message_not_resent_if_it_cannot_be_moved(dirs, monkeypatch, caplog):
+    sending.queue_message(make_message("C1"), dirs["outbox"], "msg")
+    # sent directory exists but isn't writable
+    dirs["sent"].mkdir()
+    dirs["sent"].chmod(0o500)
+
+    async def run():
+        port = await epic.start()
+        monkeypatch.setattr(hl7_sending, "EPIC_HOST", "127.0.0.1")
+        monkeypatch.setattr(hl7_sending, "EPIC_PORT", port)
+        task = asyncio.create_task(hl7_sending.run_sender())
+
+        try:
+            await asyncio.wait_for(asyncio.shield(task), 2)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            epic.server.close()
+
+    epic = FakeEpic()
+    try:
+        with pytest.raises(hl7_sending.MessageMoveError, match="isn't sent to Epic again"):
+            asyncio.run(run())
+    finally:
+        dirs["sent"].chmod(0o700)
+
+    # sent once, then the sender stopped instead of sending it again
+    assert len(epic.received) == 1
+    assert names(dirs["outbox"]) == ["msg.hl7"]
+
+
+def test_startup_fails_if_outbox_not_writable(dirs, monkeypatch):
+    monkeypatch.setattr(hl7_sending, "EPIC_HOST", "127.0.0.1")
+    monkeypatch.setattr(hl7_sending, "EPIC_PORT", 1)
+    dirs["outbox"].mkdir()
+    dirs["outbox"].chmod(0o500)
+
+    try:
+        with pytest.raises(PermissionError, match="outbox isn't writable"):
+            with TestClient(hl7_sending.app):
+                pass
+    finally:
+        dirs["outbox"].chmod(0o700)
+
+
+def test_startup_fails_if_directory_cannot_be_created(dirs, monkeypatch, tmp_path):
+    monkeypatch.setattr(hl7_sending, "EPIC_HOST", "127.0.0.1")
+    monkeypatch.setattr(hl7_sending, "EPIC_PORT", 1)
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    locked.chmod(0o500)
+    monkeypatch.setattr(hl7_sending, "SENT_DIR", locked / "sent")
+
+    try:
+        with pytest.raises(PermissionError, match="Can't create"):
+            with TestClient(hl7_sending.app):
+                pass
+    finally:
+        locked.chmod(0o700)
