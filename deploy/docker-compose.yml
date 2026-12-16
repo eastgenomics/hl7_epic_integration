@@ -47,7 +47,7 @@ x-common: &common
   # running as the owner of configs/ and data/ avoids permission errors.
   # If `docker` is rootless Podman (docker info shows "rootless"), replace
   # this line with `userns_mode: keep-id` instead
-  user: "${APP_UID:-1000}:${APP_GID:-1000}"
+  user: "0:0"
   # the server is x86-64, so build for it even on a different machine
   # (e.g. an Apple Silicon Mac)
   platform: linux/amd64
