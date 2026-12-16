@@ -62,6 +62,28 @@ can't be read is skipped (and logged once) without blocking the others. If
 a message can't be moved out of the outbox after being sent, the sender
 stops rather than sending it to Epic again.
 
+## Docker
+
+Both services run from the same image, using the files in `deploy/`. See
+`deploy/docker-compose.yml` for how to build the image on a machine with
+internet access and run it on the server. In short:
+
+```
+cd deploy
+docker compose build
+docker save hl7_epic_integration:1.0.0 | gzip > hl7_epic_integration_1.0.0.tar.gz
+# on the server, with deploy/ and the image copied over
+docker load < hl7_epic_integration_1.0.0.tar.gz
+mkdir -p data
+docker compose up -d
+```
+
+The configs used by the containers are in `deploy/configs/` (set
+`epic_host` and `epic_port` there), and everything the services write goes
+to `deploy/data/`. The containers use the host's network directly
+(`network_mode: host`), so the server's firewall treats them as if the
+services ran without Docker.
+
 ## Tests
 
 ```
