@@ -1,355 +1,207 @@
-from datetime import datetime
-from fastapi import FastAPI
+"""
+Receive HL7 messages from Epic over TCP (MLLP), save them to file and send
+back an ACK message.
+
+A FastAPI app runs alongside the TCP server so that the status of the
+service can be checked over HTTP, e.g. `uvicorn hl7_receiving:app`
+"""
+
 import asyncio
-from hl7apy.core import Message
-from hl7apy.parser import parse_message
-from hl7apy.consts import VALIDATION_LEVEL
+import json
+import logging
 from contextlib import asynccontextmanager
-from hl7apy.exceptions import ParserError
-import re
-import os
+from pathlib import Path
+
+from fastapi import FastAPI
+
+from hl7 import mllp, receiving
+
+CONFIG = json.loads(
+    (Path(__file__).parent / "configs" / "hl7_receiving.json").read_text()
+)
+
+logger = logging.getLogger(__name__)
+
+logging.basicConfig(
+    level=logging.DEBUG,
+    format=(
+        "%(asctime)s - %(levelname)7s - "
+        "%(filename)18s : %(funcName)25s() - "
+        "%(message)s"
+    ),
+    # log to file and to the console
+    handlers=[
+        logging.FileHandler(CONFIG["log_file"]),
+    ],
+)
+
+# TCP server configuration (host and port to listen to)
+TCP_HOST = CONFIG["tcp_host"]
+TCP_PORT = CONFIG["tcp_port"]
+
+# maximum size of a single message, in bytes
+MAX_MESSAGE_SIZE = CONFIG["max_message_size"]
+
+# directory to store the HL7 messages received
+RESPONSE_DIR = Path(CONFIG["response_dir"])
 
 
-# TCP server configuration (port to listen to)
-TCP_HOST = "0.0.0.0"
-TCP_PORT = 20480
-
-# MLLP framing characters 
-MLLP_START = b'\x0b'
-MLLP_END = b'\x1c\r'
-
-# Directory to store HL7 messages
-response_dir = "./responses_dev"
-os.makedirs(response_dir, exist_ok=True)
-
-def _sanitise(value: str) -> str:
-    """
-    Strip path-unsafe characters from a filename component.
-
-    Parameters
-    ----------
-    value : string
-        path name
-
-    Returns
-    ---------
-    string
-        sanitised path name
-    """
-    return re.sub(r'[^A-Za-z0-9_\-]', '_', value)
-
-def remove_mllp_framing_bytes(data: bytes) -> str:
-    """
-    Adds or removes MLLP protocol framing start and end bytes from
-    an HL7 message and decodes it
-
-    Parameters
-    ----------
-    data : bytes
-        hl7 message received with framing bytes
-
-    Returns
-    ---------
-    string:
-          stripped hl7 message and decoded
-    """
-    message = None
-
-    if data.startswith(MLLP_START) and data.endswith(MLLP_END):
-        data = data[1:-2]
-
-    message = data.decode("latin-1")
-    return message.replace('\n', '\r')
-
-
-def wrap_with_mllp(message: str) -> bytes:
-    """
-    Wraps an HL7 message string with MLLP framing and returns as bytes
-    """
-    return MLLP_START + message.encode("latin-1") + MLLP_END
-
-
-def get_file_name(data: bytes):   
-    """
-    Parses a raw hl7 message and decodes it to get attributes (datetime of message and specimen ID)
+def process_message(data: bytes) -> str | None:
+    """Save and validate a HL7 message received, and create the ACK to
+    send back for it:
+    - "AA" (accepted) if the message is valid
+    - "AE" (error) if the message is missing required segments
+    - "AR" (rejected) if the message couldn't be parsed
 
     Parameters
     ----------
     data : bytes
-        hl7 message received with framing bytes
+        HL7 message received, with or without MLLP framing bytes
 
     Returns
-    ---------
-    strings:
-           message_id, specimen, message_type, test_type, timestamp, order_number
+    -------
+    str | None
+        ACK message in ER7 format, or None if it couldn't be created
     """
 
-    if data.startswith(MLLP_START) and data.endswith(MLLP_END):
-        data = data[1:-2]
-    message = data.decode("latin-1").replace('\n', '\r')
+    message_str = mllp.remove_mllp_framing(data)
+    message = receiving.parse_hl7_message(message_str)
 
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S%f")
+    # save every message received, even the invalid ones
+    datetime_msg, sample_id, message_type = receiving.get_message_details(
+        message
+    )
+    receiving.save_message(
+        message_str, RESPONSE_DIR, datetime_msg, sample_id, message_type
+    )
 
-    try:
-        m = parse_message(message, find_groups=False)
-    except ParserError as e:
-        print(f"HL7 parse error in get_file_name(): {e}")
-        return "NO_ID", "NO_SPECIMEN", "NO_MESSAGE_TYPE", "NO_TEST_TYPE", timestamp, "NO_ORDER_NUMBER"
-    
-    # Get order number (without container if possible)
-    order = m.msh.msh_10.value if m.msh.msh_10 else None
-    if order:
-        parts = order.split(".")
-        order_number = parts[1] if len(parts) > 1 else parts[0]
+    if message is None:
+        ack_code, error_text = "AR", "Message could not be parsed"
+    elif not receiving.validate_message(message):
+        ack_code = "AE"
+        error_text = "Message validation failed: missing required segments"
     else:
-        order_number = "NO_ORDER_NUMBER"
+        ack_code, error_text = "AA", None
 
-    # Define if order or results message
-    message_type="NO_MESSAGE_TYPE"
+    logger.info(f"Message for sample {sample_id} gets {ack_code} ACK")
 
-    if "ORM" in m.msh.msh_9.value:
-        message_type = "OR"
-    elif "ORU" in m.msh.msh_9.value:
-        message_type = "RE"
+    return receiving.create_ack(message_str, ack_code, error_text)
 
-    # Get specimen ID
-    specimen = "NO_SPECIMEN"
-
-    if hasattr(m, "orc") and m.orc:
-        if m.orc.orc_4 and m.orc.orc_4.value:
-            specimen_id = m.orc.orc_4.value
-        else:
-            specimen_id = None
-        
-        if specimen_id:
-            specimen = specimen_id.split("^")[0]
-
-    # Get test type
-    test_type = "NO_TEST_TYPE"
-
-    if hasattr(m, "obr") and m.obr:
-        if m.obr.obr_4 and m.obr.obr_4.value:
-            test = m.obr.obr_4.value
-        else:
-            test = None
-        
-        if test and "RARE" in test:
-            test_type = "RDA"
-        elif test and "CEN" in test:
-            test_type = "CENNGS"
-
-    # Get message ID
-    message_id = "NO_ID"
-
-    if hasattr(m, "obr") and m.obr:
-        if m.obr.obr_2 and m.obr.obr_2.value:
-            message = m.obr.obr_2.value
-        else:
-            message = None
-        
-        if message:
-            message_id = message.split("^")[0]
-    
-    return message_id, specimen, message_type, test_type, timestamp, order_number
-
-
-def write_to_file(data: str, message_id, specimen, message_type, test_type, timestamp, order_number):
-    """
-    Save a hl7 message received into a txt file
-
-    Parameters
-    ----------
-    data : string
-        hl7 message received with framing bytes
-    message_id: str
-        individual id in the message
-    specimen: string
-        specimen ID in the hl7 message
-    message_type: str
-        order or result message
-    test_type: str
-        CENNGS or RDA   
-    timestamp: string
-        date time at the moment the message is saved as a txt file
-    order_number: str
-        order number in the message header
-    
-    """
-    parts = [_sanitise(str(v)) for v in (message_id, specimen, message_type, test_type, timestamp, order_number)]
-    filename = "_".join(parts)
-
-    with open(f"{response_dir}/{filename}.txt", "w+") as f:
-        print(f"Saving {filename} into directory {response_dir}")
-        f.write(data)
-
-
-def validate_message(data: str) -> bool:
-    """
-    Validate a hl7 message received by checking it has the required segments
-
-    Parameters
-    ----------
-    data : string
-        hl7 message received
-
-    Returns
-    -------
-    bool : True or False
-    """
-       
-    try:
-        m = parse_message(data, find_groups=False)
-        required_segments = {'MSH', 'PID', 'ORC'}
-        present_segments = {segment.name for segment in m.children}
-        return required_segments.issubset(present_segments)
-    except Exception as e:
-        print(f"Validation error: {e}")
-        return False
-            
-    
-def create_ack(original_message: str, valid: bool = True):
-    """
-    Create an HL7 ACK message (success or error)
-
-    Parameters
-    ----------
-    original_message : str
-        HL7 message received
-    valid : bool
-        True for valid message (AA), False for message not valid (AE)
-
-    Returns
-    -------
-    str
-        HL7 ACK message in ER7 format
-    """
-
-    try:
-        msg = parse_message(original_message, find_groups=False)
-
-        ack = Message("ACK", validation_level=VALIDATION_LEVEL.STRICT)
-
-        # Populate MSH segment (swap sender/receiver)
-        ack.msh.msh_3 = msg.msh.msh_5.value
-        ack.msh.msh_4 = msg.msh.msh_6.value
-        ack.msh.msh_5 = msg.msh.msh_3.value
-        ack.msh.msh_6 = msg.msh.msh_4.value
-        ack.msh.msh_9 = "ACK"
-        ack.msh.msh_10 = f"ACK-{datetime.now().strftime('%Y%m%d%H%M%S%f')}"
-
-        # MSA segment
-        ack.add_segment("MSA")
-        ack.msa.msa_1 = "AA" if valid else "AE"
-        ack.msa.msa_2 = msg.msh.msh_10.value
-
-        if valid:
-            ack.msa.msa_3 = "Message Validation Passed"
-        else:
-            ack.msa.msa_3 = "Message validation failed: missing required segments"
-
-        return ack.to_er7()
-
-    except Exception as e:
-        print(f"Error generating ACK: {e}")
-        return None
-
-    
 
 async def handle_tcp_connection(
-    reader: asyncio.StreamReader,
-    writer: asyncio.StreamWriter
+    reader: asyncio.StreamReader, writer: asyncio.StreamWriter
 ):
- 
-    """
-    Handles an incoming TCP connection and processes HL7 messages.
+    """Handle an incoming TCP connection and process the HL7 messages
+    received through it until the client closes the connection.
 
-    Reads data from the client over TCP.
-    Validates the HL7 message.
-    Sends back an HL7 ACK message if the input is valid.
-    Logs invalid messages and saves all incoming messages to file.
+    Messages are read one at a time up to the MLLP end bytes, so a message
+    split over several TCP packets, or several messages sent at once, are
+    handled correctly.
 
     Parameters
     ----------
     reader : asyncio.StreamReader
-        Stream reader for the TCP connection.
-
+        Stream reader for the TCP connection
     writer : asyncio.StreamWriter
-        Stream writer for the TCP connection.
+        Stream writer for the TCP connection
     """
 
     addr = writer.get_extra_info("peername")
-    print(f"Connection from {addr}")
+    logger.info(f"Connection from {addr}")
 
     while True:
-        data = await reader.read(65536)
-        if not data:
-            break
-
-        message_id, specimen, message_type, test_type, timestamp, order_number = get_file_name(data)
-
-        hl7_msg_str = remove_mllp_framing_bytes(data)
-        hl7_msg = hl7_msg_str.replace('\r', '\n')
+        # set when the client closes the connection
+        connection_closed = False
 
         try:
-            write_to_file(hl7_msg, message_id, specimen, message_type, test_type, timestamp, order_number)
-        except OSError as e:
-            print(f"Failed to write message to file: {e}")
-        
-        if validate_message(hl7_msg_str):
-            print("HL7 message is valid")
-            ack_hl7 = create_ack(hl7_msg_str, valid=True)
-        else:
-            print("Invalid HL7 message: missing required segments")
-            ack_hl7 = create_ack(
-                hl7_msg_str,
-                valid=False,
+            data = await reader.readuntil(mllp.MLLP_END)
+        except asyncio.IncompleteReadError as e:
+            # connection closed, process anything received without the
+            # MLLP end bytes
+            data = e.partial
+            connection_closed = True
+        except asyncio.LimitOverrunError:
+            logger.error(
+                f"Message from {addr} is bigger than {MAX_MESSAGE_SIZE} bytes, "
+                "closing connection"
             )
+            break
 
-        if ack_hl7:
-            writer.write(wrap_with_mllp(ack_hl7))
-            await writer.drain()
+        if data.strip():
+            logger.info(f"Received {len(data)} bytes from {addr}")
+            ack = process_message(data)
 
+            if ack:
+                try:
+                    writer.write(mllp.wrap_with_mllp(ack))
+                    await writer.drain()
+                    logger.info(f"Sent ACK to {addr}")
+                except ConnectionError:
+                    logger.warning(
+                        f"Couldn't send ACK, {addr} closed the connection"
+                    )
+                    break
 
+        if connection_closed:
+            break
 
-    print(f"Connection closed from {addr}")
+    logger.info(f"Connection closed from {addr}")
     writer.close()
     await writer.wait_closed()
 
-# Start the TCP server to listen for incoming HL7 messages.
+
 async def start_tcp_server():
+    """Start the TCP server listening for incoming HL7 messages"""
 
     server = await asyncio.start_server(
         handle_tcp_connection,
         host=TCP_HOST,
         port=TCP_PORT,
+        limit=MAX_MESSAGE_SIZE,
     )
-    print(f"TCP server listening on {TCP_HOST}:{TCP_PORT}")
+    logger.info(f"TCP server listening on {TCP_HOST}:{TCP_PORT}")
+
     async with server:
         await server.serve_forever()
 
-# FastAPI app and TCP server running together
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    """Run the TCP server in the background while the FastAPI app runs
+
+    Parameters
+    ----------
+    app : FastAPI
+        FastAPI app
+    """
+
+    RESPONSE_DIR.mkdir(parents=True, exist_ok=True)
 
     task = asyncio.create_task(start_tcp_server())
-    
-    yield # fastapi will run it
+
+    # FastAPI app runs here
+    yield
+
+    # stop the TCP server when the FastAPI app shuts down
+    task.cancel()
 
     try:
         await task
     except asyncio.CancelledError:
-        print("TCP server not running")
+        logger.info("TCP server stopped")
+
 
 app = FastAPI(lifespan=lifespan)
 
-# Endpoint for HTTP connection
+
 @app.get("/")
 async def read_root() -> dict:
-    """
+    """HTTP endpoint to check the status of the service
+
     Returns
     -------
-    dict:
-        message with the server status
+    dict
+        Message with the server status
     """
 
     return {"message": "HTTP server is running alongside TCP listener"}
