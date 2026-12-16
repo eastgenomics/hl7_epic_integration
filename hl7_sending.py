@@ -2,9 +2,10 @@
 Send the HL7 messages queued in the outbox directory to Epic over TCP (MLLP)
 and check the ACK received for each one.
 
-Messages are queued with send_message.py. Each message is moved to the sent
-directory once Epic accepts it (AA), or to the failed directory if Epic
-rejects it (AE/AR). If the connection fails or no ACK is received, the
+Messages are queued by writing them to the outbox directory as ".hl7" files
+(see hl7.sending.queue_message). Each message is moved to the sent directory
+once Epic accepts it (AA), or to the failed directory if Epic rejects it
+(AE/AR). If the connection fails or no ACK is received, the
 message stays in the outbox and is sent again after reconnecting.
 
 A FastAPI app runs alongside so that the status of the service can be

@@ -7,7 +7,7 @@ other.
 ```
 Epic ──TCP──> hl7_receiving.py ──> received_messages/
 
-send_message.py ──> outbox/ ──> hl7_sending.py ──TCP──> Epic
+messages (.hl7) ──> outbox/ ──> hl7_sending.py ──TCP──> Epic
                                      │
                                      ├──> sent_messages/    (AA)
                                      └──> failed_messages/  (AE/AR, with the ACK)
@@ -46,20 +46,15 @@ Start the sending service:
 uvicorn hl7_sending:app --port 8001
 ```
 
-Queue a result message built from an order message and a result message:
-
-```
-python send_message.py order_message.txt result_message.txt
-```
-
-The message is written to `outbox/`. The service sends the queued messages
-one at a time over a single connection to Epic and checks that the ACK
-matches the message's control ID. If the connection drops or no ACK is
+Messages to send are queued by writing them to `outbox/` as `.hl7` files,
+with segments separated by carriage returns. Write them under another name
+first and rename them once complete (`hl7.sending.queue_message` does this),
+so that a half-written file is never sent. The service sends the queued
+messages one at a time over a single connection to Epic and checks that the
+ACK matches the message's control ID. If the connection drops or no ACK is
 received, the message stays in the outbox and is sent again after
 reconnecting. `GET /` shows whether the service is connected to Epic and how
 many messages are queued.
-
-Use `--test` to print the message instead of queueing it.
 
 ## Tests
 
