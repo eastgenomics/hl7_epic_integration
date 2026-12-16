@@ -14,7 +14,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, Response, status
 
-from hl7 import mllp, receiving
+from hl7 import mllp, receiving, utils
 
 CONFIG = json.loads(
     (Path(__file__).parent / "configs" / "hl7_receiving.json").read_text()
@@ -187,7 +187,7 @@ async def lifespan(app: FastAPI):
 
     global tcp_server_task
 
-    RESPONSE_DIR.mkdir(parents=True, exist_ok=True)
+    utils.check_writable_directories(RESPONSE_DIR)
 
     tcp_server_task = asyncio.create_task(start_tcp_server())
     tcp_server_task.add_done_callback(log_tcp_server_failure)

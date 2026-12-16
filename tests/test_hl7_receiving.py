@@ -109,3 +109,15 @@ def test_status_endpoint_tcp_server_failed(monkeypatch):
         response = client.get("/")
 
     assert response.status_code == 503
+
+
+def test_startup_fails_if_response_dir_not_writable(response_dir, monkeypatch):
+    monkeypatch.setattr(hl7_receiving, "TCP_PORT", 0)
+    response_dir.chmod(0o500)
+
+    try:
+        with pytest.raises(PermissionError, match="isn't writable"):
+            with TestClient(hl7_receiving.app):
+                pass
+    finally:
+        response_dir.chmod(0o700)

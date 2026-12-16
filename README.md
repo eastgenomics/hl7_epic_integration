@@ -1,0 +1,70 @@
+# hl7_epic_integration
+
+Exchange HL7 v2 messages with Epic over TCP (MLLP). Receiving and sending run
+as two separate services so that a problem on one side doesn't affect the
+other.
+
+```
+Epic ──TCP──> hl7_receiving.py ──> received_messages/
+
+messages (.hl7) ──> outbox/ ──> hl7_sending.py ──TCP──> Epic
+                                     │
+                                     ├──> sent_messages/    (AA)
+                                     └──> failed_messages/  (AE/AR, with the ACK)
+```
+
+## Setup
+
+Python 3.10+
+
+```
+pip install -r requirements.txt
+```
+
+Configuration is in `configs/`:
+
+- `hl7_receiving.json`: port to listen to, directory for the messages received
+- `hl7_sending.json`: Epic host and port (`epic_host`, `epic_port`, must be
+  set), outbox/sent/failed directories, timings, and the MSH values of the
+  messages sent. Set `msh.processing_id` to `P` for production
+
+## Receiving
+
+```
+uvicorn hl7_receiving:app --port 8000
+```
+
+Listens for messages from Epic, saves each one in `received_messages/` and
+sends back an ACK: AA (valid), AE (missing MSH/PID/ORC) or AR (can't be
+parsed). `GET /` returns 503 if the TCP listener isn't running.
+
+## Sending
+
+Start the sending service:
+
+```
+uvicorn hl7_sending:app --port 8001
+```
+
+Messages to send are queued by writing them to `outbox/` as `.hl7` files,
+with segments separated by carriage returns. Write them under another name
+first and rename them once complete (`hl7.sending.queue_message` does this),
+so that a half-written file is never sent. The service sends the queued
+messages one at a time over a single connection to Epic and checks that the
+ACK matches the message's control ID. If the connection drops or no ACK is
+received, the message stays in the outbox and is sent again after
+reconnecting. `GET /` shows whether the service is connected to Epic and how
+many messages are queued.
+
+Both services check that they can write to their directories when they
+start, and stop with a clear error if not. A message in the outbox that
+can't be read is skipped (and logged once) without blocking the others. If
+a message can't be moved out of the outbox after being sent, the sender
+stops rather than sending it to Epic again.
+
+## Tests
+
+```
+pip install -r requirements-dev.txt
+pytest
+```

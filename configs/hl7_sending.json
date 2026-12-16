@@ -1,4 +1,13 @@
 {
+    "epic_host": "",
+    "epic_port": 0,
+    "log_file": "hl7_sending_messages.log",
+    "outbox_dir": "./outbox",
+    "sent_dir": "./sent_messages",
+    "failed_dir": "./failed_messages",
+    "poll_interval": 10,
+    "ack_timeout": 30,
+    "reconnect_delay": 60,
     "msh": {
         "sending_application": "Genomics",
         "sending_facility": "218",

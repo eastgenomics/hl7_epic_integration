@@ -1,48 +1,6 @@
 import datetime
-import logging
-import time
-from pathlib import PosixPath
-
-import schedule
-
-logger = logging.getLogger(__name__)
-
-
-def get_relevant_files(folder: PosixPath, test: bool) -> list:
-    """Get the relevant files for the HL7 process i.e. files that are less than
-    an hour old
-
-    Parameters
-    ----------
-    folder : PosixPath
-        Path containing the files to check or representing a file
-    test : bool
-        Bool to indicate the test mode
-
-    Returns
-    ------
-    list
-        List of files to be parsed and sent
-    """
-
-    TIME = datetime.datetime.now().timestamp()
-
-    files = []
-
-    if folder.is_file():
-        return [folder]
-
-    for file in folder.iterdir():
-        if file.is_file():
-            if not test:
-                # get files that have been modified 1 hour ago at the
-                # latest
-                if TIME - int(file.stat().st_mtime) <= 3600:
-                    files.append(file)
-            else:
-                files.append(file)
-
-    return files
+import os
+from pathlib import Path, PosixPath
 
 
 def parse_hl7_file(filepath: PosixPath) -> list:
@@ -106,36 +64,33 @@ def generate_timestamp() -> str:
     return datetime.datetime.today().strftime("%Y%m%d%H%M%S")
 
 
-def schedule_job(
-    order_message_path: PosixPath,
-    result_message_path: PosixPath,
-    port: int,
-    test: bool,
-):
-    """Schedule jobs for sending messages
+def check_writable_directories(*directories: Path):
+    """Create the directories if needed and check that the service can write
+    to them, so that a permission problem stops the service when it starts
+    rather than when the first message arrives
 
     Parameters
     ----------
-    order_message_path : PosixPath
-        Path to the order message
-    result_message_path : PosixPath
-        Path to the result message
-    port : int
-        Port number for local server
-    test : bool
-        Boolean to indicate whether to use test mode for gathering files
+    *directories : Path
+        Directories the service writes to
+
+    Raises
+    ------
+    PermissionError
+        If a directory can't be created or written to
     """
 
-    from send_message import main
+    for directory in directories:
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+        except PermissionError as e:
+            raise PermissionError(
+                f"Can't create {directory} as user {os.getuid()}: check the "
+                "owner and permissions of its parent directory"
+            ) from e
 
-    logger.info("Started job scheduling")
-
-    for i in range(8, 18, 1):
-        for day in ["monday", "tuesday", "wednesday", "thursday", "friday"]:
-            getattr(schedule.every(), day).at(f"{i:02d}:00").do(
-                main, order_message_path, result_message_path, port, test
+        if not os.access(directory, os.W_OK | os.X_OK):
+            raise PermissionError(
+                f"{directory} isn't writable by user {os.getuid()}: check the "
+                "owner and permissions of the directory"
             )
-
-    while True:
-        schedule.run_pending()
-        time.sleep(60)
