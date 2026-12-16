@@ -5,3 +5,6 @@ __pycache__/
 
 # messages received or written when running locally
 received_messages/
+outbox/
+sent_messages/
+failed_messages/
