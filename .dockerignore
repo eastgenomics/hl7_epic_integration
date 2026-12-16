@@ -1,0 +1,9 @@
+# only the code, configs and requirements are needed in the image
+*
+!requirements.txt
+!hl7
+!hl7_receiving.py
+!hl7_sending.py
+!configs
+**/__pycache__
+**/*.pyc

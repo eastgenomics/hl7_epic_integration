@@ -62,6 +62,38 @@ can't be read is skipped (and logged once) without blocking the others. If
 a message can't be moved out of the outbox after being sent, the sender
 stops rather than sending it to Epic again.
 
+## Docker
+
+Both services run from the same image, using the files in `deploy/`. See
+`deploy/docker-compose.yml` for how to build the image on a machine with
+internet access and run it on the server. In short:
+
+```
+cd deploy
+docker compose build
+docker save epic-cloud-connection:1.0.0 | gzip > epic-cloud-connection_1.0.0.tar.gz
+# on the server, with deploy/ and the image copied over
+docker load < epic-cloud-connection_1.0.0.tar.gz
+printf 'APP_UID=%s\nAPP_GID=%s\n' "$(id -u)" "$(id -g)" > .env
+mkdir -p data/logs
+mkdir -p data/outbox
+mkdir -p data/failed_messages
+mkdir -p data/sent_messages
+mkdir -p data/received_messages
+docker compose up -d
+```
+
+`.env` makes the containers run as your user on the server, so they can read
+`configs/` and write to `data/` with no permission changes. Anything that
+writes messages to `data/outbox/` should run as the same user, or create
+files readable by it (e.g. with `umask 022`).
+
+The configs used by the containers are in `deploy/configs/` (set
+`epic_host` and `epic_port` there), and everything the services write goes
+to `deploy/data/`. The containers use the host's network directly
+(`network_mode: host`), so the server's firewall treats them as if the
+services ran without Docker.
+
 ## Tests
 
 ```

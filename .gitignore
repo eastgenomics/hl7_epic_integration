@@ -8,3 +8,6 @@ received_messages/
 outbox/
 sent_messages/
 failed_messages/
+deploy/data/
+*.tar.gz
+deploy/.env
