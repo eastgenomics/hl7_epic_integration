@@ -1,23 +1,35 @@
 import logging
-import re
+import uuid
 
 from hl7 import utils
 
 
-# MLLP framing characters
-MLLP_START = "\x0b"
-MLLP_END = "\x1c\r"
-
 logger = logging.getLogger(__name__)
 
 
-def create_msh(timestamp: str) -> str:
+def generate_control_id() -> str:
+    """Generate a unique message control ID (MSH-10)
+
+    Returns
+    -------
+    str
+        Control ID of 20 characters, the maximum length for MSH-10
+    """
+
+    return uuid.uuid4().hex[:20]
+
+
+def create_msh(timestamp: str, msh_config: dict) -> str:
     """Create the MSH segment for ORU^R01 messages
 
     Parameters
     ----------
     timestamp : str
         String representing the timestamp of the message
+    msh_config : dict
+        Values for the MSH fields from the "msh" section of the sending
+        config: sending_application, sending_facility, receiving_application,
+        receiving_facility, security, processing_id and version
 
     Returns
     -------
@@ -29,16 +41,19 @@ def create_msh(timestamp: str) -> str:
         [
             "MSH",
             "^~\\&",  # need to escape the backslash
-            "Genomics",
-            "218",
-            "Epic",
-            "Results",
+            msh_config["sending_application"],
+            msh_config["sending_facility"],
+            msh_config["receiving_application"],
+            msh_config["receiving_facility"],
             timestamp,
-            "374",
+            msh_config["security"],
             "ORU^R01",
-            "45741",
-            "T",
-            "2.5.1",
+            # each message needs its own control ID: it's how Epic matches
+            # the ACK to the message and detects duplicates
+            generate_control_id(),
+            # T for test, P for production
+            msh_config["processing_id"],
+            msh_config["version"],
             "",
             "",
             "",
@@ -46,23 +61,6 @@ def create_msh(timestamp: str) -> str:
             "AL",
         ]
     )
-
-
-def wrap_with_mllp(message: str) -> str:
-    """Wraps an HL7 message string with MLLP framing
-
-    Parameters
-    ----------
-    message : str
-        Message to wrap with MLLP characters
-
-    Returns
-    ------
-    str
-        Message wrapped with MLLP characters
-    """
-
-    return MLLP_START + message + MLLP_END
 
 
 def format_segment(
@@ -88,6 +86,11 @@ def format_segment(
     -------
     list
         List of segments modified by the change
+
+    Raises
+    ------
+    ValueError
+        If the segment is missing or present more than once
     """
     segment_position = None
     new_segment = None
@@ -95,35 +98,35 @@ def format_segment(
     for i, segment in enumerate(segments):
         if segment.startswith(f"{segment_to_change}|"):
             if segment_position is not None:
-                logger.exception(
-                    f"Multiple {segment_to_change} have been found"
-                )
-                raise Exception
+                msg = f"Multiple {segment_to_change} have been found"
+                logger.error(msg)
+                raise ValueError(msg)
 
             segment_position = i
             new_segment = segment.split("|")
 
-            if len(new_segment) < segment_count:
-                logger.exception(
-                    f"{new_segment} is not long enough to host the change: "
-                    f"{change} at {segment_to_change}-{segment_count}"
+            # empty fields at the end of a segment can be left out in HL7, so
+            # add them back if the segment is too short to host the change
+            if len(new_segment) <= segment_count:
+                new_segment.extend(
+                    [""] * (segment_count + 1 - len(new_segment))
                 )
-                raise Exception
 
             new_segment[segment_count] = change
 
     if segment_position is None:
-        logger.exception(
-            f"No {segment_to_change} segment present in the order message"
-        )
-        raise Exception
-    else:
-        segments[segment_position] = "|".join(new_segment)
+        msg = f"No {segment_to_change} segment present in the order message"
+        logger.error(msg)
+        raise ValueError(msg)
+
+    segments[segment_position] = "|".join(new_segment)
 
     return segments
 
 
-def build_new_message(order_message: list, result_message: list) -> str:
+def build_new_message(
+    order_message: list, result_message: list, msh_config: dict
+) -> str:
     """Build new result message
 
     Parameters
@@ -132,11 +135,13 @@ def build_new_message(order_message: list, result_message: list) -> str:
         List containing all the segments of the order message
     result_message : list
         List containing all the segments of the result message
+    msh_config : dict
+        Values for the MSH fields, see create_msh
 
     Returns
     -------
     str
-        Message ready to the be sent
+        Message ready to be sent, without the MLLP framing
     """
 
     new_message = []
@@ -144,14 +149,12 @@ def build_new_message(order_message: list, result_message: list) -> str:
     timestamp = utils.generate_timestamp()
     order_message = format_segment(order_message, "ORC", 1, "RE")
     order_message = format_segment(order_message, "OBR", 22, timestamp)
-    new_message.append(create_msh(timestamp))
+    new_message.append(create_msh(timestamp, msh_config))
     new_message.extend(order_message)
     new_message.extend(result_message)
     new_message = "\r".join(new_message)
 
     if not new_message.endswith("\r"):
         new_message += "\r"
-
-    new_message = wrap_with_mllp(new_message)
 
     return new_message
