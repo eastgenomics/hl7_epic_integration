@@ -1,0 +1,7 @@
+[project]
+name = "hl7_epic_integration"
+requires-python = ">=3.10"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

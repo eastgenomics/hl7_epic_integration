@@ -12,7 +12,7 @@ import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Response, status
 
 from hl7 import mllp, receiving
 
@@ -29,7 +29,6 @@ logging.basicConfig(
         "%(filename)18s : %(funcName)25s() - "
         "%(message)s"
     ),
-    # log to file and to the console
     handlers=[
         logging.FileHandler(CONFIG["log_file"]),
     ],
@@ -44,6 +43,9 @@ MAX_MESSAGE_SIZE = CONFIG["max_message_size"]
 
 # directory to store the HL7 messages received
 RESPONSE_DIR = Path(CONFIG["response_dir"])
+
+# background task running the TCP server, used by the status endpoint
+tcp_server_task: asyncio.Task | None = None
 
 
 def process_message(data: bytes) -> str | None:
@@ -129,7 +131,15 @@ async def handle_tcp_connection(
 
         if data.strip():
             logger.info(f"Received {len(data)} bytes from {addr}")
-            ack = process_message(data)
+
+            try:
+                ack = process_message(data)
+            except Exception:
+                # e.g. the message couldn't be saved. Don't send an ACK so
+                # that Epic resends the message, but keep the connection open
+                # for the next ones
+                logger.exception(f"Couldn't process message from {addr}")
+                ack = None
 
             if ack:
                 try:
@@ -175,33 +185,65 @@ async def lifespan(app: FastAPI):
         FastAPI app
     """
 
+    global tcp_server_task
+
     RESPONSE_DIR.mkdir(parents=True, exist_ok=True)
 
-    task = asyncio.create_task(start_tcp_server())
+    tcp_server_task = asyncio.create_task(start_tcp_server())
+    tcp_server_task.add_done_callback(log_tcp_server_failure)
 
     # FastAPI app runs here
     yield
 
     # stop the TCP server when the FastAPI app shuts down
-    task.cancel()
+    tcp_server_task.cancel()
 
     try:
-        await task
+        await tcp_server_task
     except asyncio.CancelledError:
         logger.info("TCP server stopped")
+    except Exception:
+        # already logged by log_tcp_server_failure
+        pass
+
+
+def log_tcp_server_failure(task: asyncio.Task):
+    """Log the error if the TCP server stops because of one (e.g. the port is
+    already in use), as exceptions in background tasks are otherwise silent
+
+    Parameters
+    ----------
+    task : asyncio.Task
+        Task running the TCP server
+    """
+
+    if not task.cancelled() and task.exception():
+        logger.error(
+            "TCP server stopped with an error", exc_info=task.exception()
+        )
 
 
 app = FastAPI(lifespan=lifespan)
 
 
 @app.get("/")
-async def read_root() -> dict:
-    """HTTP endpoint to check the status of the service
+async def read_root(response: Response) -> dict:
+    """HTTP endpoint to check the status of the service. Returns a 503 status
+    if the TCP server isn't running
+
+    Parameters
+    ----------
+    response : Response
+        Response, used to set the status code
 
     Returns
     -------
     dict
         Message with the server status
     """
+
+    if tcp_server_task is None or tcp_server_task.done():
+        response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+        return {"message": "TCP listener is not running"}
 
     return {"message": "HTTP server is running alongside TCP listener"}
