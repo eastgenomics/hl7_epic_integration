@@ -12,12 +12,15 @@ import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+import receiving
 from fastapi import FastAPI
 
-from hl7 import mllp, receiving
+from ..utils import mllp
 
 CONFIG = json.loads(
-    (Path(__file__).parent / "configs" / "hl7_receiving.json").read_text()
+    (
+        Path(__file__).parent.parent / "configs" / "hl7_receiving.json"
+    ).read_text()
 )
 
 logger = logging.getLogger(__name__)
