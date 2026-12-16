@@ -74,9 +74,15 @@ docker compose build
 docker save hl7_epic_integration:1.0.0 | gzip > hl7_epic_integration_1.0.0.tar.gz
 # on the server, with deploy/ and the image copied over
 docker load < hl7_epic_integration_1.0.0.tar.gz
+printf 'APP_UID=%s\nAPP_GID=%s\n' "$(id -u)" "$(id -g)" > .env
 mkdir -p data
 docker compose up -d
 ```
+
+`.env` makes the containers run as your user on the server, so they can read
+`configs/` and write to `data/` with no permission changes. Anything that
+writes messages to `data/outbox/` should run as the same user, or create
+files readable by it (e.g. with `umask 022`).
 
 The configs used by the containers are in `deploy/configs/` (set
 `epic_host` and `epic_port` there), and everything the services write goes

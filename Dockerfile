@@ -20,8 +20,8 @@ COPY hl7_receiving.py hl7_sending.py ./
 # default configs, replaced by the ones mounted from deploy/configs
 COPY configs/ configs/
 
-# run as a non root user. UID 1000 so that files written to mounted host
-# directories belong to the default host user
+# run as a non root user by default. deploy/docker-compose.yml runs the
+# containers as the user deploying them instead (APP_UID/APP_GID in .env)
 RUN useradd --uid 1000 --no-create-home appuser \
     && mkdir -p /app/data \
     && chown appuser /app/data

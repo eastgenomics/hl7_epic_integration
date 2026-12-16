@@ -11,12 +11,16 @@
 #      and configs/) to the server, set epic_host and epic_port in
 #      configs/hl7_sending.json, then:
 #        docker load < hl7_epic_integration_1.0.0.tar.gz
+#        printf 'APP_UID=%s\nAPP_GID=%s\n' "$(id -u)" "$(id -g)" > .env
 #        mkdir -p data
 #        docker compose up -d
 #
-#      data/ must be created before the first start and belong to UID 1000
-#      (the user the containers run as), otherwise the containers can't
-#      write to it
+#      .env makes the containers run as the user deploying them (see `user`
+#      below), so they can read configs/ and write to data/ without changing
+#      any permissions. Without .env, they run as UID 1000
+#
+#      Anything writing messages to data/outbox should run as the same user,
+#      or make the messages readable by it (e.g. umask 022)
 #
 # Everything the services write is in ./data, next to this file:
 #   data/received_messages/   messages received from Epic
@@ -38,6 +42,12 @@
 
 x-common: &common
   image: hl7_epic_integration:1.0.0
+  # user the containers run as, from .env (see step 2 above). Files mounted
+  # from the server keep their owner and permissions in the containers, so
+  # running as the owner of configs/ and data/ avoids permission errors.
+  # If `docker` is rootless Podman (docker info shows "rootless"), replace
+  # this line with `userns_mode: keep-id` instead
+  user: "${APP_UID:-1000}:${APP_GID:-1000}"
   # the server is x86-64, so build for it even on a different machine
   # (e.g. an Apple Silicon Mac)
   platform: linux/amd64
