@@ -7,6 +7,8 @@ import socket
 import sys
 import time
 
+from hl7 import mllp
+
 # port for local communication with the send_message.py script
 LOCAL_PORT = 2000
 
@@ -71,7 +73,7 @@ def send_message_to_epic(
         # on their side
         while attempt < 5:
             try:
-                epic_socket["socket"].sendall(msg.encode())
+                epic_socket["socket"].sendall(mllp.wrap_with_mllp(msg))
                 data = epic_socket["socket"].recv(1024)
 
                 if data:
