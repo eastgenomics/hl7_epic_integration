@@ -1,0 +1,87 @@
+# HL7 receiving and sending services
+#
+# The server this runs on has restricted internet access, so the image is
+# built on a machine with internet access and copied over:
+#
+#   1. On a machine with internet access, from this directory:
+#        docker compose build
+#        docker save hl7_epic_integration:1.0.0 | gzip > hl7_epic_integration_1.0.0.tar.gz
+#
+#   2. Copy hl7_epic_integration_1.0.0.tar.gz and this directory (this file
+#      and configs/) to the server, set epic_host and epic_port in
+#      configs/hl7_sending.json, then:
+#        docker load < hl7_epic_integration_1.0.0.tar.gz
+#        mkdir -p data
+#        docker compose up -d
+#
+#      data/ must be created before the first start and belong to UID 1000
+#      (the user the containers run as), otherwise the containers can't
+#      write to it
+#
+# Everything the services write is in ./data, next to this file:
+#   data/received_messages/   messages received from Epic
+#   data/outbox/              messages waiting to be sent to Epic
+#   data/sent_messages/       messages accepted by Epic
+#   data/failed_messages/     messages rejected by Epic, with their ACK
+#   data/logs/                logs of both services
+#
+# To release a new version, change the version in `image` below (both
+# services) and repeat both steps. To roll back, change it back to a version
+# still loaded on the server and run `docker compose up -d`
+#
+# Networking: both containers use the host's network directly
+# (network_mode: host) instead of a Docker network. The services then reach
+# and are reached by Epic exactly as if they ran on the server without
+# Docker, so the server's firewall rules apply as they are. Docker networks
+# go through NAT and use 172.17+.x.x addresses, which can be blocked by the
+# host firewall or clash with the Trust network
+
+x-common: &common
+  image: hl7_epic_integration:1.0.0
+  # the server is x86-64, so build for it even on a different machine
+  # (e.g. an Apple Silicon Mac)
+  platform: linux/amd64
+  # never try to pull the image, it is loaded from the saved file
+  pull_policy: never
+  restart: unless-stopped
+  network_mode: host
+  volumes:
+    # :z so that SELinux (enabled on RHEL servers) lets the containers use
+    # the mounted directories
+    - ./configs:/app/configs:ro,z
+    - ./data:/app/data:z
+  # limit the size of the output kept by `docker logs`
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+services:
+  hl7_receiving:
+    <<: *common
+    build:
+      context: ..
+    container_name: hl7_receiving
+    # HL7 messages from Epic on the port in configs/hl7_receiving.json
+    # (20480). The status check on port 8000 is only reachable from the
+    # server itself
+    command: ["uvicorn", "hl7_receiving:app", "--host", "127.0.0.1", "--port", "8000"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  hl7_sending:
+    <<: *common
+    container_name: hl7_sending
+    # connects to Epic using epic_host and epic_port in
+    # configs/hl7_sending.json. The status check on port 8001 is only
+    # reachable from the server itself
+    command: ["uvicorn", "hl7_sending:app", "--host", "127.0.0.1", "--port", "8001"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3

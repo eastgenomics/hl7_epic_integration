@@ -22,6 +22,10 @@ CONFIG = json.loads(
 
 logger = logging.getLogger(__name__)
 
+# the log file can be in a directory that doesn't exist yet (e.g. a new
+# directory mounted in the Docker container)
+Path(CONFIG["log_file"]).parent.mkdir(parents=True, exist_ok=True)
+
 logging.basicConfig(
     level=logging.DEBUG,
     format=(

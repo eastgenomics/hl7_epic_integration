@@ -1,0 +1,20 @@
+{
+    "epic_host": "",
+    "epic_port": 0,
+    "log_file": "/app/data/logs/hl7_sending_messages.log",
+    "outbox_dir": "/app/data/outbox",
+    "sent_dir": "/app/data/sent_messages",
+    "failed_dir": "/app/data/failed_messages",
+    "poll_interval": 10,
+    "ack_timeout": 30,
+    "reconnect_delay": 60,
+    "msh": {
+        "sending_application": "Genomics",
+        "sending_facility": "218",
+        "receiving_application": "Epic",
+        "receiving_facility": "Results",
+        "security": "374",
+        "processing_id": "T",
+        "version": "2.5.1"
+    }
+}
