@@ -4,6 +4,7 @@ received from Epic
 """
 
 import logging
+import re
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -16,6 +17,11 @@ logger = logging.getLogger(__name__)
 
 # segments a message needs to be considered valid
 REQUIRED_SEGMENTS = {"MSH", "PID", "ORC"}
+
+# characters from the message content that can't be used in the name of the
+# file a message is saved in: path separators, control characters and
+# whitespace
+UNSAFE_FILENAME_CHARACTERS = re.compile(r"[/\\\s\x00-\x1f]")
 
 
 def parse_hl7_message(message: str) -> Message | None:
@@ -51,23 +57,28 @@ def get_message_details(message: Message | None) -> tuple:
     -------
     tuple
         Datetime of the message (MSH-7), sample id (created from the instrument id
-        and the specimen id) and the message type.
-        "NO_DATETIME" and "NO_SPECIMEN" are used for missing values.
+        and the specimen id) and the message type (MSH-9).
+        "NO_DATETIME" is used if MSH-7 is missing, the sample id and message
+        type are empty if missing. A message that couldn't be parsed gets
+        "NO_DATETIME", "NO_SAMPLE_ID" and an empty message type.
     """
 
     if message is None:
-        return "NO_DATETIME", "NO_SAMPLE_ID"
+        return "NO_DATETIME", "NO_SAMPLE_ID", ""
 
-    datetime_msg = (
-        message.msh.msh_7.value if message.msh.msh_7 else "NO_DATETIME"
-    )
-
+    datetime_msg = "NO_DATETIME"
+    sample_id = ""
     message_type = ""
+
     instrument_id = ""
     specimen = ""
 
     if hasattr(message, "msh"):
-        message_type = message.msh.msh_9.value
+        if message.msh.msh_7.value:
+            datetime_msg = message.msh.msh_7.value
+
+        if message.msh.msh_9.value:
+            message_type = message.msh.msh_9.value
 
     if hasattr(message, "zsp"):
         instrument_id = str(message.zsp.zsp_2.value)
@@ -77,10 +88,25 @@ def get_message_details(message: Message | None) -> tuple:
 
     if all([specimen, instrument_id]):
         sample_id = f"{instrument_id}-{specimen}"
-    else:
-        sample_id = ""
 
     return datetime_msg, sample_id, message_type
+
+
+def make_safe_filename_part(value: str) -> str:
+    """Replace the characters that can't safely be used in a file name
+
+    Parameters
+    ----------
+    value : str
+        Value taken from the HL7 message
+
+    Returns
+    -------
+    str
+        Value with the unsafe characters replaced by "-"
+    """
+
+    return UNSAFE_FILENAME_CHARACTERS.sub("-", value)
 
 
 def save_message(
@@ -114,7 +140,12 @@ def save_message(
         Path to the file the message was saved in
     """
 
-    file_name = f"{datetime_msg}_{sample_id}_{message_type}"
+    # the parts come from the message content: make sure they can't break
+    # the path (e.g. a "/" in the specimen id)
+    file_name = "_".join(
+        make_safe_filename_part(part)
+        for part in (datetime_msg, sample_id, message_type)
+    )
     output_file = output_dir / f"{file_name}.txt"
 
     # don't overwrite a message with the same details received in the same
@@ -174,9 +205,9 @@ def get_msh_fields(message: str) -> dict:
     Returns
     -------
     dict
-        MSH-3 to MSH-6 (sending/receiving application and facility) and
-        MSH-10 (message control ID). Empty dict if the message has no MSH
-        segment.
+        MSH-3 to MSH-6 (sending/receiving application and facility),
+        MSH-10 (message control ID) and MSH-11 (processing ID). Empty dict if
+        the message has no MSH segment.
     """
 
     msh_segment = next(
@@ -197,7 +228,7 @@ def get_msh_fields(message: str) -> dict:
 
     return {
         f"msh_{n}": fields[n - 1]
-        for n in (3, 4, 5, 6, 10)
+        for n in (3, 4, 5, 6, 10, 11)
         if len(fields) > n - 1 and fields[n - 1]
     }
 
@@ -243,6 +274,11 @@ def create_ack(
         ack.msh.msh_9 = "ACK"
         # unique control ID for each ACK (max 20 characters)
         ack.msh.msh_10 = uuid.uuid4().hex[:20]
+
+        # same processing ID as the original message (e.g. T for test, P for
+        # production) so the ACK isn't rejected for using the wrong one
+        if "msh_11" in msh_fields:
+            ack.msh.msh_11 = msh_fields["msh_11"]
 
         ack.add_segment("MSA")
         ack.msa.msa_1 = ack_code
