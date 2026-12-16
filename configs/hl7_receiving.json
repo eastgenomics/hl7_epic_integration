@@ -1,0 +1,7 @@
+{
+    "log_file": "hl7_receiving_messages.log",
+    "tcp_host": "0.0.0.0",
+    "tcp_port": 20480,
+    "max_message_size": 16777216,
+    "response_dir": "./received_messages"
+}

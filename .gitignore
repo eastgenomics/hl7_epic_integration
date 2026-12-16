@@ -1,1 +1,7 @@
-test*
+__pycache__/
+*.pyc
+.venv/
+*.log
+
+# messages received or written when running locally
+received_messages/
