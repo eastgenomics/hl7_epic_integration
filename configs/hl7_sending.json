@@ -1,0 +1,11 @@
+{
+    "msh": {
+        "sending_application": "Genomics",
+        "sending_facility": "218",
+        "receiving_application": "Epic",
+        "receiving_facility": "Results",
+        "security": "374",
+        "processing_id": "T",
+        "version": "2.5.1"
+    }
+}
