@@ -115,10 +115,16 @@ def get_queued_messages(outbox_dir: Path) -> list:
         Paths of the messages to send
     """
 
-    return sorted(
-        outbox_dir.glob(f"*{MESSAGE_EXTENSION}"),
-        key=lambda file: (file.stat().st_mtime, file.name),
-    )
+    messages = []
+
+    for file in outbox_dir.glob(f"*{MESSAGE_EXTENSION}"):
+        try:
+            messages.append((file.stat().st_mtime, file.name, file))
+        except FileNotFoundError:
+            # removed since the directory was listed
+            continue
+
+    return [file for _, _, file in sorted(messages)]
 
 
 def move_message(message_file: Path, destination_dir: Path) -> Path:

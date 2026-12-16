@@ -56,6 +56,12 @@ received, the message stays in the outbox and is sent again after
 reconnecting. `GET /` shows whether the service is connected to Epic and how
 many messages are queued.
 
+Both services check that they can write to their directories when they
+start, and stop with a clear error if not. A message in the outbox that
+can't be read is skipped (and logged once) without blocking the others. If
+a message can't be moved out of the outbox after being sent, the sender
+stops rather than sending it to Epic again.
+
 ## Tests
 
 ```

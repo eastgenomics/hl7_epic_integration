@@ -20,7 +20,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, Response, status
 
-from hl7 import sending
+from hl7 import sending, utils
 
 CONFIG = json.loads(
     (Path(__file__).parent / "configs" / "hl7_sending.json").read_text()
@@ -65,10 +65,93 @@ CONNECTION_ERRORS = (
     asyncio.LimitOverrunError,
 )
 
+
+
+class MessageMoveError(Exception):
+    """A message couldn't be moved out of the outbox after being handled.
+    Not a connection error on purpose: the sender stops instead of retrying,
+    otherwise the message would be sent to Epic again and again"""
+
+
+# names of the messages in the outbox that couldn't be read, so the error is
+# logged once per message rather than at every check of the outbox
+unreadable_messages: set = set()
+
 # background task sending the messages and the connection it uses, used by
 # the status endpoint
 sender_task: asyncio.Task | None = None
 epic_connection: sending.EpicConnection | None = None
+
+
+def read_message_file(message_file: Path) -> str | None:
+    """Read a message from the outbox
+
+    Parameters
+    ----------
+    message_file : Path
+        Message file in the outbox
+
+    Returns
+    -------
+    str | None
+        Message, or None if the file couldn't be read (e.g. it isn't readable
+        by the user the service runs as). The message stays in the outbox
+        and is read again at the next check of the outbox
+    """
+
+    try:
+        # newline="" to keep the carriage returns separating segments
+        with open(message_file, newline="") as f:
+            message = f.read()
+    except FileNotFoundError:
+        # removed since the outbox was listed
+        return None
+    except OSError as e:
+        if message_file.name not in unreadable_messages:
+            unreadable_messages.add(message_file.name)
+            logger.error(
+                f"Can't read {message_file}, skipping it until it can be "
+                f"read: {e}"
+            )
+        return None
+
+    if message_file.name in unreadable_messages:
+        unreadable_messages.discard(message_file.name)
+        logger.info(f"{message_file} can now be read")
+
+    return message
+
+
+def move_handled_message(message_file: Path, destination_dir: Path) -> Path:
+    """Move a message out of the outbox once it has been handled
+
+    Parameters
+    ----------
+    message_file : Path
+        Message file in the outbox
+    destination_dir : Path
+        Sent or failed directory
+
+    Returns
+    -------
+    Path
+        New path of the message file
+
+    Raises
+    ------
+    MessageMoveError
+        If the message couldn't be moved
+    """
+
+    try:
+        return sending.move_message(message_file, destination_dir)
+    except OSError as e:
+        raise MessageMoveError(
+            f"Couldn't move {message_file} to {destination_dir}: {e}. "
+            "Stopping the sender so that the message isn't sent to Epic "
+            "again. Move the message out of the outbox and fix the "
+            "permissions before restarting the service"
+        ) from e
 
 
 async def send_message_file(
@@ -89,17 +172,20 @@ async def send_message_file(
     CONNECTION_ERRORS
         If the message couldn't be sent or no matching ACK was received. The
         message stays in the outbox.
+    MessageMoveError
+        If the message couldn't be moved out of the outbox
     """
 
-    # newline="" to keep the carriage returns separating segments
-    with open(message_file, newline="") as f:
-        message = f.read()
+    message = read_message_file(message_file)
+
+    if message is None:
+        return
 
     control_id = sending.get_control_id(message)
 
     if control_id is None:
         logger.error(f"{message_file} has no control ID (MSH-10), not sent")
-        sending.move_message(message_file, FAILED_DIR)
+        move_handled_message(message_file, FAILED_DIR)
         return
 
     logger.info(f"Sending {message_file.name} (control ID {control_id})")
@@ -115,15 +201,19 @@ async def send_message_file(
         )
 
     if ack_code in sending.ACCEPTED_ACK_CODES:
-        sending.move_message(message_file, SENT_DIR)
+        move_handled_message(message_file, SENT_DIR)
         logger.info(f"{message_file.name} accepted by Epic ({ack_code})")
     else:
-        failed_file = sending.move_message(message_file, FAILED_DIR)
-        # keep the ACK next to the message to see why it was rejected
-        failed_file.with_suffix(".ack").write_text(ack.replace("\r", "\n"))
+        failed_file = move_handled_message(message_file, FAILED_DIR)
         logger.error(
             f"{message_file.name} rejected by Epic ({ack_code}): {error_text}"
         )
+
+        # keep the ACK next to the message to see why it was rejected
+        try:
+            failed_file.with_suffix(".ack").write_text(ack.replace("\r", "\n"))
+        except OSError:
+            logger.exception(f"Couldn't save the ACK for {failed_file.name}")
 
 
 async def run_sender():
@@ -186,7 +276,9 @@ async def lifespan(app: FastAPI):
             "epic_host and epic_port need to be set in configs/hl7_sending.json"
         )
 
-    OUTBOX_DIR.mkdir(parents=True, exist_ok=True)
+    # messages are moved out of the outbox into the sent and failed
+    # directories, so all three need to be writable
+    utils.check_writable_directories(OUTBOX_DIR, SENT_DIR, FAILED_DIR)
 
     sender_task = asyncio.create_task(run_sender())
     sender_task.add_done_callback(log_sender_failure)
