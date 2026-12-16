@@ -71,9 +71,9 @@ internet access and run it on the server. In short:
 ```
 cd deploy
 docker compose build
-docker save hl7_epic_integration:1.0.0 | gzip > hl7_epic_integration_1.0.0.tar.gz
+docker save epic-cloud-connection:1.0.0 | gzip > epic-cloud-connection_1.0.0.tar.gz
 # on the server, with deploy/ and the image copied over
-docker load < hl7_epic_integration_1.0.0.tar.gz
+docker load < epic-cloud-connection_1.0.0.tar.gz
 printf 'APP_UID=%s\nAPP_GID=%s\n' "$(id -u)" "$(id -g)" > .env
 mkdir -p data
 docker compose up -d

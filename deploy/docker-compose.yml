@@ -5,12 +5,12 @@
 #
 #   1. On a machine with internet access, from this directory:
 #        docker compose build
-#        docker save hl7_epic_integration:1.0.0 | gzip > hl7_epic_integration_1.0.0.tar.gz
+#        docker save epic-cloud-connection:1.0.0 | gzip > epic-cloud-connection_1.0.0.tar.gz
 #
-#   2. Copy hl7_epic_integration_1.0.0.tar.gz and this directory (this file
+#   2. Copy epic-cloud-connection_1.0.0.tar.gz and this directory (this file
 #      and configs/) to the server, set epic_host and epic_port in
 #      configs/hl7_sending.json, then:
-#        docker load < hl7_epic_integration_1.0.0.tar.gz
+#        docker load < epic-cloud-connection_1.0.0.tar.gz
 #        printf 'APP_UID=%s\nAPP_GID=%s\n' "$(id -u)" "$(id -g)" > .env
 #        mkdir -p data
 #        docker compose up -d
@@ -41,7 +41,7 @@
 # host firewall or clash with the Trust network
 
 x-common: &common
-  image: hl7_epic_integration:1.0.0
+  image: epic-cloud-connection:1.0.0
   # user the containers run as, from .env (see step 2 above). Files mounted
   # from the server keep their owner and permissions in the containers, so
   # running as the owner of configs/ and data/ avoids permission errors.
